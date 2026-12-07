@@ -1,67 +1,92 @@
 # A Year in Rings
 
-One picture of a year. Six clock rings: one ring per day, oldest in the middle. One slice per hour, midnight at the top. The color is that hour's value.
+A year of your Apple Watch in one picture.
 
 ![Six ring charts: heart rate, sleep, steps, calories burned, sound and daylight](rings.webp)
 
-![The same year unrolled: six strips, one column per day, noon to noon](unrolled.webp)
+That's my real year. Each ring is one day, with the oldest day in the middle and today on the outside. Read it like a clock: midnight at the top, noon at the bottom. The color is how much happened in that hour.
 
-*A real year, drawn by running this code on the author's own data. Marrow sends it straight to InfluxDB, and nothing else sits in between.*
+A few things jump out once you know how to read it:
 
-| Ring | What it shows | From |
-|---|---|---|
-| Heart rate | average beats per minute that hour | raw heart rate samples |
-| Sleep | one arc per night, from falling asleep to waking up, colored by how long it was | nightly sleep totals |
-| Steps | steps that hour | raw step samples |
-| Calories burned | active energy that hour | raw active energy samples |
-| Sound | average decibels that hour | raw environmental sound samples |
-| Daylight | minutes in daylight that hour | raw daylight samples |
+- **The dark wedge at the top of heart rate** is sleep, every night of the year.
+- **White streaks** are hours that went past the top of the scale: runs, a hard workout, a loud concert. Nothing gets cut off.
+- **Gray stripes** are days with no data. The wide band is the month my watch broke. Steps kept going because my phone still counted them.
+- **Daylight** grows in late summer and nearly disappears in winter.
 
-**Past the top of the scale is white.** Each scale stops at a top value (120 bpm, 3,000 steps, 300 kcal, 90 dB) so everyday hours keep their colors. Anything above it, like a run, a race or a concert, is drawn white and glowing instead of being cut off.
+It also draws the same year unrolled, one column per day. Each column runs from noon to the next noon, so a night sits in one piece in the middle:
 
-**No data is hatched.** Days with nothing recorded get gray stripes, so a broken watch does not look like a quiet week. Steps can keep going on those days when the phone counted them.
+![The same year unrolled: six strips, one column per day](unrolled.webp)
 
-It also draws **the same year unrolled**: one column per day, one row per hour. Each column runs from noon to the next noon, so a night sits in one piece in the middle.
+## Make your own
 
-## What you need
+Plan on about 20 minutes, most of it waiting for your phone to send a year of data. You need:
 
-- **Marrow** on iPhone or Android, free.
-- **InfluxDB 2** that your phone can reach. Your own is best, since a year of raw samples is more than the free InfluxDB Cloud plan keeps. With Docker:
+- [Marrow](https://marrowhealthapp.com) on your iPhone or Android phone. Everything used here is free.
+- A computer with [Docker](https://www.docker.com/products/docker-desktop/) and Python 3.9 or newer. Nothing else to install.
 
-  ```sh
-  docker run -d -p 8086:8086 -v influx:/var/lib/influxdb2 \
-    -e DOCKER_INFLUXDB_INIT_MODE=setup -e DOCKER_INFLUXDB_INIT_USERNAME=me \
-    -e DOCKER_INFLUXDB_INIT_PASSWORD=pick-a-password -e DOCKER_INFLUXDB_INIT_ORG=marrow \
-    -e DOCKER_INFLUXDB_INIT_BUCKET=health influxdb:2
-  ```
+### 1. Start a database on your computer
 
-- **The connection.** In Marrow: **Connects**, **InfluxDB**. Fill in the address, an API token, organization `marrow` and bucket `health`. Turn on **Raw samples** and set **History** to **365 days**. The first copy of a year is a few hundred thousand readings and takes a few minutes.
-- Python 3.9 or newer, nothing to install.
-
-Any watch that writes to Apple Health or Health Connect works for heart rate, sleep, steps and calories. Sound and daylight come from an Apple Watch. A ring with no samples is left out.
-
-## Run it
+Marrow sends your data to InfluxDB, a database made for readings over time. Run this once. Pick your own password and token (the token is like a second password, any long random string works):
 
 ```sh
-python3 rings.py --token <your INFLUX_TOKEN> --tz America/New_York
+docker run -d --name influx --restart unless-stopped -p 8086:8086 -v influx:/var/lib/influxdb2 \
+  -e DOCKER_INFLUXDB_INIT_MODE=setup \
+  -e DOCKER_INFLUXDB_INIT_USERNAME=me \
+  -e DOCKER_INFLUXDB_INIT_PASSWORD=pick-a-password \
+  -e DOCKER_INFLUXDB_INIT_ORG=marrow \
+  -e DOCKER_INFLUXDB_INIT_BUCKET=health \
+  -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=pick-a-long-token \
+  influxdb:2
 ```
 
-It writes `out/rings.html` and `out/unrolled.html` with your data inside. Open one in a browser and press **Download PNG** for the 3000 by 2440 picture. With Playwright installed (`pip install playwright && playwright install chromium`) it writes both PNGs for you.
+Then find your computer's address on your Wi-Fi. On a Mac it's in System Settings, Wi-Fi, Details. It looks like `192.168.1.23`.
 
-Options:
+### 2. Connect Marrow to it
 
-| Option | What it does |
-|---|---|
-| `--days 180` | a shorter span |
-| `--note "my watch broke"` | a few words after "no data" in the key |
-| `--url`, `--org` | another InfluxDB (default `http://127.0.0.1:8086`, org `marrow`) |
+On your phone, on the same Wi-Fi:
 
-## Make it yours
+1. Open Marrow, go to **Connects**, then **Exports**, and tap **InfluxDB**.
+2. Fill in:
+   - **Address**: `http://192.168.1.23:8086`, with your computer's address from step 1
+   - **API token**: the token you picked
+   - **Organization**: `marrow`
+   - **Bucket**: `health`
+3. Tap **Test connection**. If your iPhone asks about Local Network access, allow it.
+4. Turn on **Raw samples**, set **History** to **365 days**, and tap **Save**.
 
-The six charts are a list at the top of `charts.js`: a title, the metric, the color stops, the top value and the legend ends. Change a scale, drop a ring, or add one for any metric Marrow samples (`respiratory_rate`, `headphone_audio_exposure`, `walking_speed`). `rings.py` has the matching list of metrics and how each adds up within an hour (sum for counts, mean for rates).
+Marrow now sends your last year over, then keeps sending new data every hour on its own. To start the first copy right away, open the connection and tap **Run now** with Marrow open.
 
-## Privacy
+### 3. Draw your rings
 
-The script talks only to your InfluxDB. The pages it writes contain your data, so share the PNG, not the HTML, unless you mean to.
+Download this folder (or clone the repo), then:
 
-MIT license. Part of [Built with Marrow](../../README.md).
+```sh
+python3 rings.py --token pick-a-long-token --tz America/New_York
+```
+
+Use your own time zone, like `Europe/London` or `Asia/Tokyo`. It prints how many hours of each kind it found, then writes two pages to `out/`:
+
+- `out/rings.html`: the six rings
+- `out/unrolled.html`: the same year as strips
+
+Open one in your browser and press **Download PNG** for a 3000 by 2440 picture. That's it.
+
+## Good to know
+
+- **No sound or daylight ring?** Those two come from an Apple Watch. Heart rate, sleep, steps and calories work with any watch that writes to Apple Health or Health Connect. A ring with no data is left out.
+- **Rings look thin or empty?** Your phone may still be sending. Open Marrow, tap **Run now** again, wait a minute and run the script once more.
+- **Only have a few months?** Try `--days 90`.
+- **A gap you want to explain?** `--note "my watch broke"` adds those words to the key at the bottom.
+- **Database somewhere else?** Any InfluxDB 2 your phone can reach works. Give the script its address with `--url`, and its organization with `--org` if it isn't `marrow`. InfluxDB Cloud's free plan keeps only 30 days, so for a full year run your own.
+
+## Change it
+
+All six charts are a short list at the top of `charts.js`: the title, the colors, and where each scale tops out (120 bpm, 3,000 steps, 300 kcal, 90 dB). Change a color, drop a ring, or swap in another metric Marrow sends, like `respiratory_rate` or `walking_speed`. `rings.py` has the matching list of what it reads from InfluxDB.
+
+## Your data stays yours
+
+The script only talks to your own database, and nothing leaves your computer. The HTML pages have your data inside them, so share the PNG, not the HTML.
+
+---
+
+MIT license. Made by the developer of Marrow, as part of [Built with Marrow](../../README.md). Made something with it? [Show us](https://github.com/MarrowHealth/built-with-marrow/issues/new?template=submit-project.yml).
