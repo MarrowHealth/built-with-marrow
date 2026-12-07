@@ -89,4 +89,4 @@ The script only talks to your own database, and nothing leaves your computer. Th
 
 ---
 
-MIT license. Made by the developer of Marrow, as part of [Built with Marrow](../../README.md). Made something with it? [Show us](https://github.com/MarrowHealth/built-with-marrow/issues/new?template=submit-project.yml).
+MIT license. Made by [DukeAidanHall](https://github.com/DukeAidanHall), the developer of Marrow, as part of [Built with Marrow](../../README.md). Made something with it? [Show us](https://github.com/MarrowHealth/built-with-marrow/issues/new?template=submit-project.yml).
