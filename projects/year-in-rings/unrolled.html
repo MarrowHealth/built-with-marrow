@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A year, unrolled</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;800&display=swap">
+<style>
+  html, body { margin: 0; background: #0b0e16; color: #eef0f6; font-family: Inter, system-ui, sans-serif; }
+  #poster { display: block; width: 3000px; height: 2440px; }
+  #bar { position: fixed; top: 12px; right: 12px; display: flex; gap: 8px; }
+  button { font: 600 14px Inter, system-ui, sans-serif; color: #0b0e16; background: #eef0f6; border: 0;
+           border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+</style>
+<canvas id="poster" width="3000" height="2440"></canvas>
+<div id="bar"><button id="save">Download PNG</button></div>
+<script>const DATA = /*DATA*/null;</script>
+<script src="charts.js"></script>
+<script>
+// The same six charts as strips: one column per day, one row per hour.
+// Each column runs from noon to the next noon, so a night sits in one piece in the middle.
+const W = 3000, H = 2440, X0 = 150, X1 = 2930, TOP = 96, SH = 266, STEP = 380;
+
+function draw() {
+  const ctx = document.getElementById("poster").getContext("2d");
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  const HATCH = hatch(ctx), n = DATA.days, cw = (X1 - X0) / n, rh = SH / 24;
+  CHARTS.forEach((c, i) => {
+    const y0 = TOP + i * STEP, Y = hour => y0 + ((hour + 12) % 24) * rh;  // noon at the top
+    const grid = c.kind === "grid" ? gridOf(c.ring) : null;
+    if (c.kind === "grid" && !grid) return;
+    ctx.font = "800 34px Inter"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillStyle = "#eef0f6";
+    ctx.fillText(c.title, X0, y0 - 40);
+    legend(ctx, c, X1, y0 - 38, "right");
+    ctx.fillStyle = rgb(NAVY); ctx.fillRect(X0, y0, X1 - X0, SH);
+    if (c.kind === "arcs") {
+      for (const nt of DATA.nights) {
+        // the column is the evening the night began: after-midnight bedtimes belong to the evening before
+        const col = nt.sd - (nt.s < 12 ? 1 : 0), from = (nt.s + 12) % 24;
+        let len = nt.e - nt.s; if (len < 0) len += 24;
+        ctx.fillStyle = rgb(c.color(nt.h));
+        // a night that runs past noon spills into the next column
+        for (const k of [0, 1]) {
+          const lo = Math.max(0, from - 24 * k), hi = Math.min(24, from + len - 24 * k);
+          if (hi > lo && col + k >= 0 && col + k < n) ctx.fillRect(X0 + (col + k) * cw, y0 + lo * rh, cw + 0.6, (hi - lo) * rh);
+        }
+      }
+      for (const [a, b] of sleepGaps()) { ctx.fillStyle = HATCH; ctx.fillRect(X0 + a * cw, y0, (b - a + 1) * cw, SH); }
+    } else {
+      const hot = [];
+      grid.forEach((row, d) => row.forEach((v, h) => {
+        const col = cellColor(c, v), dd = h < 12 ? d - 1 : d;  // morning hours close the column before
+        if (!col || dd < 0) return;
+        const x = X0 + dd * cw, y = Y(h);
+        if (col === OVER) hot.push([x, y]);
+        else { ctx.fillStyle = rgb(col); ctx.fillRect(x, y, cw + 0.6, rh + 0.6); }
+      }));
+      for (const [a, b] of noData(c, grid)) { ctx.fillStyle = HATCH; ctx.fillRect(X0 + a * cw, y0, (b - a + 1) * cw, SH); }
+      ctx.save(); ctx.shadowColor = "rgba(255,255,255,0.9)"; ctx.shadowBlur = 6; ctx.fillStyle = "#fff";
+      for (const [x, y] of hot) ctx.fillRect(x, y, cw + 0.6, rh + 0.6);
+      ctx.restore();
+    }
+    // hour labels on the left, month lines across
+    ctx.font = "500 17px Inter"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (const hr of [12, 18, 0, 6]) {
+      ctx.fillStyle = "rgba(238,240,246,0.6)"; ctx.fillText(hourName(hr), X0 - 12, Y(hr));
+      ctx.fillStyle = "rgba(255,255,255,0.06)"; ctx.fillRect(X0, Y(hr), X1 - X0, 1);
+    }
+    ctx.fillStyle = "rgba(238,240,246,0.6)"; ctx.fillText("noon", X0 - 12, y0 + SH);
+    for (const m of DATA.months) { ctx.fillStyle = "rgba(255,255,255,0.16)"; ctx.fillRect(X0 + m.d * cw, y0, 1, SH); }
+    if (i === CHARTS.length - 1) {
+      ctx.textAlign = "left"; ctx.font = "500 19px Inter"; ctx.fillStyle = "rgba(238,240,246,0.75)";
+      for (const m of DATA.months) ctx.fillText(m.name + (m.name === "Jan" ? " " + m.year : ""), X0 + m.d * cw + 6, y0 + SH + 22);
+    }
+  });
+  footer(ctx, W / 2, 2400);
+  window.__drawn = true;
+}
+saveButton(`unrolled-${DATA.last}.png`);
+document.fonts.ready.then(() => document.fonts.load("800 34px Inter")).then(draw, draw);
+</script>

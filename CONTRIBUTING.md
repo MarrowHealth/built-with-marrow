@@ -27,6 +27,7 @@ If you would rather open a pull request, add one object to the `projects` list i
 - **data**: what it reads, from `metrics` (daily totals), `samples` (raw readings), `workouts`, `strength`, `nutrition`, `symptoms` (symptoms and mood), `mcp` (an AI reading through MCP tools), `writes` (the AI logs things back).
 - **links**: `code` (required unless you give `post`), and optionally `post` (a write-up or video) and `demo`.
 - **image**: 1600 by 900 or close to it, PNG, JPG or WebP, under 1 MB. Show only data you are happy to make public.
+- **more_images** (optional): up to 3 more pictures, same rules. The site shows them under the first one.
 - **license**: an SPDX id such as `MIT` or `Apache-2.0`, or `none` for a write-up without code.
 
 ## Code in this repository

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""A year in six rings: one picture from the Body Ops database.
+"""A year in six rings, from the InfluxDB that Marrow's InfluxDB connection fills.
 
 Each ring chart is a clock. One ring per day (oldest in the middle), one
 slice per hour (midnight at the top), colored by that hour's value: heart
 rate, steps, calories burned, sound and daylight from raw samples, and sleep
-as one arc per night from falling asleep to waking up.
+as one arc per night from falling asleep to waking up. Values past the top of
+a scale are white, days with no data are hatched.
 
-    python3 rings.py --token <INFLUX_TOKEN> --tz America/New_York [--days 365] [--out out]
+    python3 rings.py --token <INFLUX_TOKEN> --tz America/New_York [--days 365] [--note "my watch broke"]
 
-Writes out/rings.html with the data inside it. Open it in a browser and press
-"Download PNG" for the 3000 x 2320 picture. With Playwright installed
-(pip install playwright && playwright install chromium) it also writes
-out/rings.png itself.
+Writes out/rings.html and out/unrolled.html (the same year as strips) with the
+data inside. Open one in a browser and press "Download PNG" for the 3000 x 2440
+picture. With Playwright installed (pip install playwright && playwright install
+chromium) it also writes the two PNGs itself.
 
 Needs raw samples for the whole span you want: see README.md.
 """
@@ -34,6 +35,7 @@ ap.add_argument("--org", default="marrow")
 ap.add_argument("--tz", default=os.environ.get("TZ_NAME", "UTC"), help="your time zone, e.g. Europe/London")
 ap.add_argument("--days", type=int, default=365)
 ap.add_argument("--out", default=os.path.join(HERE, "out"))
+ap.add_argument("--note", default="", help='a few words after "no data" in the key, e.g. "my watch broke"')
 a = ap.parse_args()
 if not a.token:
     raise SystemExit("give --token or set INFLUX_TOKEN")
@@ -96,8 +98,9 @@ def pull():
   |> map(fn: (r) => ({{_time: r._time, _value: r.totalSleep, start: r.sleepStart_s, end: r.sleepEnd_s, tz: r.tz_offset_min}}))'''):
         d, _ = local(r["_time"])
         off = float(r["tz"]) * 60
+        start_day = (datetime.fromtimestamp(float(r["start"]) + off, timezone.utc).date() - first).days
         if 0 <= d < a.days:
-            nights.append({"d": d, "s": round((float(r["start"]) + off) % 86400 / 3600, 2),
+            nights.append({"d": d, "sd": start_day, "s": round((float(r["start"]) + off) % 86400 / 3600, 2),
                            "e": round((float(r["end"]) + off) % 86400 / 3600, 2), "h": round(float(r["_value"]), 2)})
     print(f"sleep: {len(nights)} nights")
 
@@ -107,34 +110,42 @@ def pull():
             months.append({"d": (cur - first).days, "name": cur.strftime("%b"), "year": cur.year})
         cur = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
     return {"first": first.isoformat(), "last": today.isoformat(), "days": a.days, "rings": rings,
-            "nights": nights, "months": months}
+            "nights": nights, "months": months, "note": a.note}
 
 
-async def render(path):
+async def render(paths):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        pg = await browser.new_page(viewport={"width": 3000, "height": 2320}, device_scale_factor=2)
-        await pg.goto("file://" + path, wait_until="networkidle")
-        await pg.wait_for_function("window.__drawn === true", timeout=60000)
-        await pg.add_style_tag(content="#bar { display: none }")
-        await pg.wait_for_timeout(500)
-        png = path[:-5] + ".png"
-        await pg.locator("#poster").screenshot(path=png)
+        for path in paths:
+            pg = await browser.new_page(viewport={"width": 3000, "height": 2440})
+            await pg.goto("file://" + path, wait_until="networkidle")
+            await pg.wait_for_function("window.__drawn === true", timeout=60000)
+            await pg.add_style_tag(content="#bar { display: none }")
+            await pg.wait_for_timeout(500)
+            png = path[:-5] + ".png"
+            await pg.locator("#poster").screenshot(path=png)
+            print("wrote", png)
         await browser.close()
-    print("wrote", png)
 
 
 data = pull()
 os.makedirs(a.out, exist_ok=True)
-html = open(os.path.join(HERE, "rings.html"), encoding="utf-8").read()
-page = os.path.join(a.out, "rings.html")
-with open(page, "w", encoding="utf-8") as f:
-    f.write(html.replace("/*DATA*/null", json.dumps(data, separators=(",", ":")), 1))
-print("wrote", page, "(open it in a browser and press Download PNG)")
+charts = open(os.path.join(HERE, "charts.js"), encoding="utf-8").read()
+pages = []
+for name in ("rings", "unrolled"):
+    html = open(os.path.join(HERE, name + ".html"), encoding="utf-8").read()
+    # one file per page: the data and the shared chart code go inside it
+    html = html.replace("/*DATA*/null", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"), 1)
+    html = html.replace('<script src="charts.js"></script>', "<script>\n" + charts + "</script>", 1)
+    page = os.path.join(a.out, name + ".html")
+    with open(page, "w", encoding="utf-8") as f:
+        f.write(html)
+    pages.append(os.path.abspath(page))
+    print("wrote", page, "(open it in a browser and press Download PNG)")
 try:
     import playwright  # noqa: F401
 except ImportError:
     pass
 else:
-    asyncio.run(render(os.path.abspath(page)))
+    asyncio.run(render(pages))

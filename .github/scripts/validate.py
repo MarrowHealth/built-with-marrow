@@ -45,11 +45,14 @@ for i, p in enumerate(doc.get("projects", [])):
             errors.append(f"{where}: link {k} must be https")
     if not isinstance(p.get("author"), dict) or not p["author"].get("name"):
         errors.append(f"{where}: author needs a name")
-    img = os.path.join(ROOT, p.get("image", ""))
-    if not os.path.isfile(img):
-        errors.append(f"{where}: image {p.get('image')} not found")
-    elif os.path.getsize(img) > 1024 * 1024:
-        errors.append(f"{where}: image is over 1 MB")
+    for rel in [p.get("image", "")] + list(p.get("more_images", [])):
+        img = os.path.join(ROOT, rel)
+        if not os.path.isfile(img):
+            errors.append(f"{where}: image {rel} not found")
+        elif os.path.getsize(img) > 1024 * 1024:
+            errors.append(f"{where}: image {rel} is over 1 MB")
+    if len(p.get("more_images", [])) > 3:
+        errors.append(f"{where}: more_images holds at most 3 pictures")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.get("added", "")):
         errors.append(f"{where}: added must be YYYY-MM-DD")
 
