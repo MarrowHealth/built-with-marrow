@@ -81,6 +81,37 @@
       "image": "showcase/images/annulus.webp",
       "license": "MIT",
       "added": "2026-11-17"
+    },
+    {
+      "id": "every-app-board",
+      "title": "Every App, One Board",
+      "summary": "All your health apps as colorful tiles on one page. Pick one and it opens into full detail, with the rest beside it.",
+      "description": "Twelve tiles for sleep, heart rate, steps, food, glucose, weight, blood pressure, runs, rides, lifting and meditation. Click one and it grows into a full view with charts, history and tables. A small Python script reads a self-hosted Marrow MCP server and fills the board, and nothing leaves your computer. Plain JavaScript with no libraries, and a demo with made-up data that opens as a file.",
+      "author": {
+        "name": "Marrow Health",
+        "url": "https://marrowhealthapp.com"
+      },
+      "connections": [
+        "custom"
+      ],
+      "data": [
+        "metrics",
+        "samples",
+        "workouts",
+        "strength",
+        "nutrition",
+        "mcp"
+      ],
+      "links": {
+        "code": "https://github.com/MarrowHealth/built-with-marrow/tree/main/projects/every-app-board"
+      },
+      "image": "showcase/images/every-app-board.webp",
+      "license": "MIT",
+      "official": true,
+      "added": "2026-12-31",
+      "more_images": [
+        "showcase/images/every-app-board-hero.webp"
+      ]
     }
   ]
 }

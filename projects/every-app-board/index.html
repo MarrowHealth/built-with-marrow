@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Every App, One Board</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><button id="home" type="button">Today</button></h1>
+  <p id="when"></p>
+  <p id="demo">Demo data</p>
+  <p id="feed"></p>
+  <button id="edit" type="button">Edit board</button>
+</header>
+<main id="board"></main>
+<div id="tip" hidden></div>
+<dialog id="editor" aria-labelledby="editor-title">
+  <form method="dialog">
+    <h2 id="editor-title">Edit board</h2>
+    <ol id="editor-list"></ol>
+    <div class="editor-actions">
+      <button id="reset" type="button">Reset</button>
+      <button id="done" type="submit">Done</button>
+    </div>
+  </form>
+</dialog>
+<script src="demo.js"></script>
+<script src="charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
