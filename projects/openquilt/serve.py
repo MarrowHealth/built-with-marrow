@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every App, One Board: serve the page, and fill it from your own Marrow server.
+"""OpenQuilt: serve the page, and fill it from your own Marrow server.
 
     python3 serve.py                          # the demo, made-up data
     MARROW_TOKEN=... python3 serve.py         # your data, from http://127.0.0.1:8800
@@ -66,7 +66,7 @@ class Marrow:
     def hello(self):
         self.kept = {}
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                "clientInfo": {"name": "every-app-board", "version": "1"}})
+                                "clientInfo": {"name": "openquilt", "version": "1"}})
 
     def tool(self, name, **args):
         """The tool's answer, or None when Marrow has nothing under that name.
@@ -885,7 +885,7 @@ class Page(SimpleHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Every App, One Board")
+    ap = argparse.ArgumentParser(description="OpenQuilt")
     ap.add_argument("--url", default=os.environ.get("MARROW_URL") or "http://127.0.0.1:8800", help="your Marrow server")
     ap.add_argument("--port", type=int, default=8900)
     ap.add_argument("--units", choices=("us", "metric"), default="us")

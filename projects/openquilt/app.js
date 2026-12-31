@@ -26,7 +26,7 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 const mayOpen = () => location.hash.slice(1);
 
 let board = window.DEMO, open = "", filter = "All", saved = {}, reconnect = "";
-const store = () => "every-app-board" + (board.live ? "-live" : "-demo");
+const store = () => "openquilt" + (board.live ? "-live" : "-demo");
 const load = () => { try { saved = JSON.parse(localStorage.getItem(store())) || {}; } catch { saved = {}; } };
 const keep = () => { try { localStorage.setItem(store(), JSON.stringify(saved)); } catch { /* private window */ } };
 
@@ -84,8 +84,8 @@ function render() {
   if (!now) open = "";
   $("#when").textContent = board.when;
   $("#demo").hidden = !!board.live;
-  $("#feed").textContent = reconnect || (board.live ? `${tiles.length} sources, live from Marrow` : `${tiles.length} apps, one feed via Marrow`);
-  document.title = now ? `${titles(now)[0]} | Every App, One Board` : "Every App, One Board";
+  $("#feed").textContent = reconnect || (board.live ? `${tiles.length} sources, live from Marrow` : `${tiles.length} apps, one feed`);
+  document.title = now ? `${titles(now)[0]} | OpenQuilt` : "OpenQuilt";
   if (!tiles.length) {
     main.className = "";
     main.innerHTML = `<p class="empty">${esc(board.tiles.length ? "Every tile is hidden. Turn some back on in Edit board." : board.message || "Nothing here yet. Open Marrow on your phone so it can sync.")}</p>`;
