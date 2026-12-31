@@ -23,3 +23,19 @@ jobs:
           cd projects/body-ops/dashboard
           python3 overview.py
           git diff --exit-code ../grafana/dashboards/body-ops.json
+
+  openquilt:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install marrow-mcp
+      - name: OpenQuilt reads a real Marrow server
+        run: python projects/openquilt/test_openquilt.py

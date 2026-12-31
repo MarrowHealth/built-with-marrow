@@ -276,5 +276,18 @@ async function refresh() {
 load();
 open = mayOpen();
 // Ask first, so the demo never flashes up in front of your own data.
-Promise.all([document.fonts.ready, location.protocol.startsWith("http") ? refresh() : 0]).then(render);
-if (location.protocol.startsWith("http")) setInterval(() => { if (!document.hidden && board.live) refresh(); }, 120000);
+const served = location.protocol.startsWith("http"), bar = document.querySelectorAll("#edit, #demo");
+bar.forEach(e => { e.style.visibility = served ? "hidden" : ""; });
+const wait = setTimeout(() => { $("#board").innerHTML = '<p class="empty">Getting your data from Marrow. A long history can take a little while.</p>'; }, 700);
+Promise.all([document.fonts.ready, served ? refresh() : 0]).then(() => {
+  clearTimeout(wait);
+  bar.forEach(e => { e.style.visibility = ""; });
+  render();
+});
+// Every two minutes, and sooner while Marrow can't be reached.
+let asked = Date.now();
+if (served) setInterval(() => {
+  if (document.hidden || !board.live || Date.now() - asked < (reconnect ? 15000 : 120000)) return;
+  asked = Date.now();
+  refresh();
+}, 5000);

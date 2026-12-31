@@ -1,2 +1,4 @@
 routes/
+data/
+.venv/
 __pycache__/

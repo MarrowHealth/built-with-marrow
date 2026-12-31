@@ -2,7 +2,8 @@
 """OpenQuilt: serve the page, and fill it from your own Marrow server.
 
     python3 serve.py                          # the demo, made-up data
-    MARROW_TOKEN=... python3 serve.py         # your data, from http://127.0.0.1:8800
+    python3 serve.py --data ./data            # your data, from the marrow-server that keeps ./data
+    MARROW_TOKEN=... python3 serve.py --url http://192.168.1.20:8800      # a server somewhere else
 
 It asks Marrow's MCP server what it has (data_quality lists every metric and
 its apps), then builds a tile for each app it finds. Twelve kinds of data have
@@ -11,6 +12,7 @@ It only reads. The token stays in this process and is never sent to the page.
 Python 3.9 or newer, standard library only.
 """
 import argparse
+import ipaddress
 import json
 import math
 import os
@@ -18,14 +20,16 @@ import re
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from functools import partial
+from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 PAGE = {"index.html", "style.css", "app.js", "charts.js", "demo.js"}
@@ -40,7 +44,7 @@ MAIN = {"steps": ["step_count"], "recovery": ["resting_heart_rate"], "weight": [
 # Metrics whose day is a total. Any other day is an average.
 TOTALS = re.compile(r"^dietary_|energy|^apple_(exercise|move|stand)_time|^distance_|^step_count|^flights|stroke_count|push_count|^number_of"
                     r"|beverages|insulin|daylight|_(meters|km|kcal|kj|steps|load|tss|carbs|bolus)$")
-NAMES = {"v_o2_max": "VO2 max", "vo2max": "VO2 max", "heart_rate_variability_s_d_n_n": "HRV", "hrv": "HRV", "oxygen_saturation": "Blood oxygen",
+NAMES = {"v_o2_max": "VO2 max", "vo2max": "VO2 max", "heart_rate_variability_s_d_n_n": "HRV", "heart_rate_variability_r_m_s_s_d": "HRV", "heart_rate_variability_rmssd": "HRV", "hrv": "HRV", "oxygen_saturation": "Blood oxygen",
          "spo2": "Blood oxygen", "body_mass_index": "BMI", "basal_energy_burned": "Resting calories", "active_energy_burned": "Active calories",
          "active_kcal": "Active calories", "resting_hr": "Resting heart rate", "distance_walking_running": "Distance on foot",
          "apple_sleeping_wrist_temperature": "Wrist temperature", "body_mass": "Weight", "lean_body_mass": "Lean mass", "body_fat_percentage": "Body fat", "stress_avg": "Stress", "dietary_fat_total": "Fat",
@@ -59,7 +63,14 @@ class Marrow:
     def __init__(self, url, token):
         base = url.rstrip("/")
         self.url = base if base.endswith("/mcp") else base + "/mcp"
-        self.token, self.n, self.kept = token, 0, {}
+        self.token, self.n, self.kept, self.since = token, 0, {}, 0
+        # A proxy or VPN set up on this computer has no business with an address at home.
+        host = urlparse(self.url).hostname or ""
+        try:
+            home = ipaddress.ip_address(host).is_private
+        except ValueError:
+            home = host == "localhost" or "." not in host or host.endswith(".local")
+        self.open = (urllib.request.build_opener(urllib.request.ProxyHandler({})) if home else urllib.request.build_opener()).open
 
     def rpc(self, method, params):
         self.n += 1
@@ -68,9 +79,10 @@ class Marrow:
             "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
             "Authorization": f"Bearer {self.token}"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with self.open(req, timeout=60) as r:
                 answer = json.loads(r.read())
         except urllib.error.HTTPError as e:
+            e.close()
             raise MarrowError("Marrow refused the token. Use the MCP token the server prints when it starts."
                               if e.code == 401 else f"Marrow answered with an error ({e.code}).")
         except (OSError, ValueError):
@@ -80,7 +92,8 @@ class Marrow:
         return answer["result"]
 
     def hello(self):
-        self.kept = {}
+        if time.time() - self.since > KEEP_S:      # a tile switched on right after a refresh only asks for what is new
+            self.kept, self.since = {}, time.time()
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                 "clientInfo": {"name": "openquilt", "version": "1"}})
 
@@ -117,9 +130,24 @@ class Marrow:
             before = got[-1].get("cursor") or got[-1]["start"]
         return sorted(out, key=lambda r: when(r["start"]))
 
+    def between(self, metric, a, b):
+        """Single records of one night or workout, oldest first. Read backwards from its end,
+        because a watch can write one every second and a whole day of those is a lot."""
+        out, before = [], f"{b:%Y-%m-%d %H:%M:%S %z}"
+        for _ in range(60):
+            got = self.tool("metric_samples", **{"metric": metric, "from": (a - timedelta(hours=1)).date().isoformat(), "to": b.date().isoformat(),
+                                                 "limit": 1000, "before": before}) or []
+            out += got
+            if len(got) < 1000 or when(got[-1]["start"]) < a - timedelta(hours=1):
+                break
+            before = got[-1].get("cursor") or got[-1]["start"]
+        return sorted(out, key=lambda r: when(r["start"]))
 
+
+@lru_cache(maxsize=200_000)
 def when(stamp):
-    return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S %z")
+    """2026-12-30 07:15:00 -0500, as a time."""
+    return datetime.fromisoformat(f"{stamp[:19]}{stamp[20:23]}:{stamp[23:25]}")
 
 
 def nice(day):
@@ -232,7 +260,7 @@ class Board:
     def build(self, want=()):
         """The whole board. want: tiles switched on in Edit board that are not on by themselves."""
         self.m.hello()
-        quality = self.m.tool("data_quality") or {}
+        quality = self.m.tool("data_quality", days=60) or {}
         self.today = quality.get("today") or date.today().isoformat()
         self.day = date.fromisoformat(self.today)
         self.targets = (self.m.tool("targets") or {}).get("targets") or {}
@@ -452,8 +480,7 @@ class Board:
         return (self.day - timedelta(days=n)).isoformat()
 
     def inside(self, metric, a, b):
-        rows = self.m.samples(metric, a.date().isoformat(), b.date().isoformat())
-        return [r for r in rows if isinstance(r["value"], (int, float)) and when(r["start"]) < b and when(r["end"]) >= a]
+        return [r for r in self.m.between(metric, a, b) if isinstance(r["value"], (int, float)) and when(r["start"]) < b and when(r["end"]) >= a]
 
     def amount_inside(self, metric, a, b):
         def part(r):
@@ -549,6 +576,10 @@ class Board:
                 "chart": {"type": "stages", "minutes": total, "from": a.hour * 60 + a.minute, "labels": marks,
                           "segments": [[s, minute(x), minute(y)] for x, y, s in night]}}
 
+    def hrv(self):
+        """Health Connect keeps another kind of HRV than Apple Health."""
+        return next((x for x in ("heart_rate_variability", "heart_rate_variability_rmssd") if self.m.daily(x, 14, self.today)), "heart_rate_variability")
+
     def recovery(self):
         days = self.m.daily("resting_heart_rate", 90, self.today)
         if not days:
@@ -557,14 +588,14 @@ class Board:
         v = [round(days[k]) for k in keys]
         stats = []
         for metric, show, label in (("respiratory_rate", "{:.1f}", "Breaths per min"), ("blood_oxygen", "{:.0f}%", "Blood oxygen"),
-                                    ("heart_rate_variability", "{:.0f} ms", "HRV")):
+                                    (self.hrv(), "{:.0f} ms", "HRV")):
             got = self.m.daily(metric, 7, self.today)
             if got:
                 stats.append([show.format(list(got.values())[-1]), label])
         every = list(days.values())
         stats += [[f"{mean(v[-7:]):.0f} bpm", "Average of 7"], [f"{mean(every):.0f} bpm", f"Average of {len(every)}"],
                   [f"{min(every):.0f} bpm", "Lowest"], [f"{max(every):.0f} bpm", "Highest"]]
-        breath, oxygen, hrv = (self.m.daily(x, 14, self.today) for x in ("respiratory_rate", "blood_oxygen", "heart_rate_variability"))
+        breath, oxygen, hrv = (self.m.daily(x, 14, self.today) for x in ("respiratory_rate", "blood_oxygen", self.hrv()))
         week, tenth = self.weeks(days, 12), lambda x: round(x, 1)
         more = some([
             panel("HRV, 14 days", dated("line", hrv, round, unit="ms"), f"{mean(hrv.values()):.0f} ms avg") if hrv else None,
@@ -635,20 +666,21 @@ class Board:
     def steps(self):
         history = self.m.daily("step_count", 56, self.today)
         days = {d: v for d, v in history.items() if d >= self.days_back(6)}
-        if not days.get(self.today):
+        day = max((d for d, v in days.items() if v), default=None)
+        if not day:
             return None
-        rows, total = self.m.samples("step_count", self.today, self.today), days[self.today]
+        rows, total, at = self.m.samples("step_count", day, day), days[day], self.ago(datetime.fromisoformat(day))
         by = [defaultdict(float) for _ in range(24)]
         for r in rows:
             by[when(r["start"]).hour][r.get("source")] += r["value"]
         raw = [max(h.values(), default=0) for h in by]
-        last = max([i for i, x in enumerate(raw) if x] + [min(datetime.now().hour, 23)])
+        last = max([i for i, x in enumerate(raw) if x] + [datetime.now().hour if day == self.today else 23])
         k = total / sum(raw) if sum(raw) else 0     # the hours add up to the day Marrow reports
         v, goal = [round(x * k) for x in raw[:last + 1]], self.targets.get("steps")
         stats = []
         for metric, show, label in (("walking_running_distance", lambda x: f"{self.distance(x)} {self.far}", "Distance"),
                                     ("active_energy", lambda x: f"{x:,.0f}", "Active kcal"), ("flights_climbed", lambda x: f"{x:.0f}", "Floors")):
-            got = self.m.daily(metric, 1, self.today).get(self.today)
+            got = self.m.daily(metric, 7, self.today).get(day)
             if got:
                 stats.append([show(got), label])
         stats += [[f"{max(v):,}", "Busiest hour"]] + ([[f"{100 * total / goal:.0f}%", "Of goal"]] if goal else [])
@@ -672,7 +704,7 @@ class Board:
             most[r.get("source")] += r["value"]
         device = source_of([{"source": max(most, key=most.get, default="")}])
         return {"id": "steps", "more": more, "app": device, "metric": "Steps", "big": f"{total:,.0f}", "unit": "steps",
-                "note": f"of {goal:,.0f} steps" if goal else "steps today", "detail": f"of {goal:,.0f} today" if goal else "today",
+                "note": (f"of {goal:,.0f} steps" if day == self.today else f"of {goal:,.0f}, {at}") if goal else f"steps {at}", "detail": f"of {goal:,.0f} {at}" if goal else at,
                 "title": "Steps per hour", "stats": stats,
                 "chart": {"type": "steps", "unit": "steps", "names": [f"{i:02d}:00 to {i + 1:02d}:00" for i in range(len(v))], "values": v, "labels": marks, **({"share": total / goal} if goal else {})}}
 
@@ -733,7 +765,7 @@ class Board:
                           **({"target": goal} if goal else {})}}
 
     def glucose(self):
-        rows = every = self.m.samples("blood_glucose", self.days_back(13), self.today)
+        rows = every = self.m.samples("blood_glucose", self.days_back(13), self.today, 24)
         if not rows:
             return None
         end = when(rows[-1]["start"])
@@ -1067,9 +1099,17 @@ class Board:
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 64        # the page asks for a dozen logos at once
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):      # a closed tab is not an error
+            super().handle_error(request, client_address)
 
 
 class Page(SimpleHTTPRequestHandler):
+    # Said here, because Windows can have its own ideas about these.
+    extensions_map = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+                      ".woff2": "font/woff2", ".webp": "image/webp", "": "application/octet-stream"}
     board, lock, kept = None, threading.Lock(), (0, (), None)
 
     def local(self):
@@ -1102,6 +1142,9 @@ class Page(SimpleHTTPRequestHandler):
                     Page.kept = (time.time(), want, body)
                 except MarrowError as e:
                     code, body = 502, json.dumps({"error": str(e)}).encode()
+                except Exception:
+                    traceback.print_exc()
+                    code, body = 502, json.dumps({"error": "Something in the data tripped the board. The terminal running serve.py says what."}).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -1117,16 +1160,30 @@ class Page(SimpleHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description="OpenQuilt")
     ap.add_argument("--url", default=os.environ.get("MARROW_URL") or "http://127.0.0.1:8800", help="your Marrow server")
+    ap.add_argument("--data", type=Path, help="the --data folder of a marrow-server on this computer, to read its token from")
     ap.add_argument("--port", type=int, default=8900)
     ap.add_argument("--units", choices=("us", "metric"), default="us")
     ap.add_argument("--max-hr", type=int, default=190, help="your maximum heart rate, for the zones")
     ap.add_argument("--routes", type=Path, default=HERE / "routes", help="folder of GPX files exported from Marrow")
     args = ap.parse_args()
     token = os.environ.get("MARROW_TOKEN", "").strip()
+    if args.data:
+        try:
+            token = (args.data / ".mcp-token").read_text().strip()
+        except OSError:
+            sys.exit(f"No Marrow token in {args.data.resolve()}. Start marrow-server first, and give both the same --data folder.")
     if token:
         Page.board = Board(Marrow(args.url, token), args.units, args.max_hr, args.routes)
-    server = Server(("127.0.0.1", args.port), partial(Page, directory=str(HERE)))
-    print(f"{'Your board' if token else 'Demo board (set MARROW_TOKEN for your own data)'}: http://127.0.0.1:{args.port}", flush=True)
+    try:
+        server = Server(("127.0.0.1", args.port), partial(Page, directory=str(HERE)))
+    except OSError as e:
+        sys.exit(f"Can't use port {args.port} ({e.strerror}). Is the board already running? Otherwise try --port {args.port + 1}.")
+    print(f"{'Your board' if token else 'Demo board, made-up data (add --data for your own)'}: http://127.0.0.1:{args.port}", flush=True)
+    if token:
+        try:
+            Page.board.m.hello()
+        except MarrowError as e:
+            print(f"Heads up: {e}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
