@@ -8,11 +8,11 @@ Click a tile and it opens into a full page of detail, with the rest beside it:
 
 ![The sleep tile opened: stages, 14 nights, bed times and overnight heart rate, with the other apps beside it](hero.webp)
 
-That's made-up data for a made-up person who owns far too many gadgets. Yours shows whatever you actually have.
+That's made-up data for a made-up person who owns far too many gadgets. Yours builds itself from whatever your apps send, whether that's 1 tile or 50.
 
 - **Point at a chart** to read a value.
 - **The arrow keys** move between apps, and Escape goes back.
-- **Edit board** hides, renames and reorders tiles. Your choices stay in your browser.
+- **Edit board** adds, hides, renames, recolors and reorders tiles. Your choices stay in your browser.
 
 **Just want to look around?** Download this folder and open `index.html`. The demo needs nothing installed.
 
@@ -50,7 +50,7 @@ Download this folder (or clone the repo), then on the same computer:
 MARROW_TOKEN=paste-the-mcp-token python3 serve.py
 ```
 
-Open <http://127.0.0.1:8900>. Tiles appear for whatever data you have, and the page refreshes every two minutes. That's it.
+Open <http://127.0.0.1:8900>. Your tiles appear, and the page refreshes every two minutes. Connect another app later and its tile shows up on its own. That's it.
 
 | Option | What it does |
 |---|---|
@@ -60,7 +60,16 @@ Open <http://127.0.0.1:8900>. Tiles appear for whatever data you have, and the p
 | `--port` | The page's own port. Default 8900 |
 | `--routes` | The folder with your GPX files. Default `routes` |
 
-## What fills each tile
+## What gets a tile
+
+There's no fixed list. The page asks your server what it has, then makes:
+
+- **A tile for each kind of data below** that you have.
+- **One tile for each app that isn't there yet.** That's a workout like swimming or yoga, the app's own score like Polar's sleep score, or the metric it covers best.
+
+Everything else waits under **Connected, not on your board** in Edit board: HRV, VO2 max, water, or a second tile for an app you already have, like Garmin's Body Battery. Symptoms, mood and medications are left out.
+
+These have a design of their own:
 
 | Tile | Opens into | In the demo |
 |---|---|---|
@@ -83,6 +92,7 @@ A panel only shows up when you have the data for it.
 
 ## Good to know
 
+- **An app is missing?** If the server doesn't name it, its data may be under **Connected, not on your board**.
 - **A tile has no app name?** Marrow's server only names some apps to whatever is reading it. Type the name you want in **Edit board**, and its logo comes with it if there is one in `logos/`.
 - **Want the route on your run?** MCP doesn't carry routes. Export them in Marrow (**Connects**, **Manual**, **Export routes as GPX**) and put the files in a `routes` folder here.
 - **Some numbers never leave their app.** WHOOP keeps HRV and Recovery to itself, and Oura keeps Readiness. Dexcom sends glucose to Apple Health three hours late.
@@ -90,7 +100,9 @@ A panel only shows up when you have the data for it.
 
 ## Change it
 
-No build step and no libraries. `app.js` has the colors and layout, `charts.js` draws the charts, and `serve.py` turns MCP answers into tiles. A tile in `demo.js` has the same shape as one from `serve.py`, so copy one to start your own. Its `more` list holds the smaller charts and tables.
+No build step and no libraries. Any metric already gets a tile from `measure()` in `serve.py`, and any workout from `activity_tile()`. To give one its own design, write a function like `sleep()` and add it to the list in `build()`.
+
+`app.js` has the colors and layout, `charts.js` draws the charts, and `serve.py` turns MCP answers into tiles. A tile in `demo.js` has the same shape as one from `serve.py`, so copy one to start your own. Its `more` list holds the smaller charts and tables.
 
 To add an app's logo, drop a square `name.webp` in `logos/` and add the name to `LOGOS` in `app.js`.
 

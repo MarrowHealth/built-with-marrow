@@ -4,10 +4,11 @@
     python3 serve.py                          # the demo, made-up data
     MARROW_TOKEN=... python3 serve.py         # your data, from http://127.0.0.1:8800
 
-It asks Marrow's MCP server the same questions an AI would (sleep_log,
-metric_daily, metric_samples, workouts, strength_log, targets) and turns the
-answers into tiles. It only reads. The token stays in this process and is
-never sent to the page. Python 3.9 or newer, standard library only.
+It asks Marrow's MCP server what it has (data_quality lists every metric and
+its apps), then builds a tile for each app it finds. Twelve kinds of data have
+a design of their own. Everything else uses measure(), activity() or brand().
+It only reads. The token stays in this process and is never sent to the page.
+Python 3.9 or newer, standard library only.
 """
 import argparse
 import json
@@ -31,6 +32,21 @@ PAGE = {"index.html", "style.css", "app.js", "charts.js", "demo.js"}
 KEEP_S = 60          # how long an answer is reused
 MI, LB, OZ = 1609.344, 2.2046226, 29.5735
 ZONES = [.5, .6, .7, .8, .9]    # shares of your maximum heart rate
+
+
+# The metric each designed tile is about, so it is not offered twice.
+MAIN = {"steps": ["step_count"], "recovery": ["resting_heart_rate"], "weight": ["body_mass"], "glucose": ["blood_glucose"],
+        "pressure": ["blood_pressure_systolic", "blood_pressure_diastolic"], "mind": ["mindful_session"], "food": ["dietary_energy_consumed"]}
+# Metrics whose day is a total. Any other day is an average.
+TOTALS = re.compile(r"^dietary_|energy|^apple_(exercise|move|stand)_time|^distance_|^step_count|^flights|stroke_count|push_count|^number_of"
+                    r"|beverages|insulin|daylight|_(meters|km|kcal|kj|steps|load|tss|carbs|bolus)$")
+NAMES = {"v_o2_max": "VO2 max", "vo2max": "VO2 max", "heart_rate_variability_s_d_n_n": "HRV", "hrv": "HRV", "oxygen_saturation": "Blood oxygen",
+         "spo2": "Blood oxygen", "body_mass_index": "BMI", "basal_energy_burned": "Resting calories", "active_energy_burned": "Active calories",
+         "active_kcal": "Active calories", "resting_hr": "Resting heart rate", "distance_walking_running": "Distance on foot",
+         "apple_sleeping_wrist_temperature": "Wrist temperature", "body_mass": "Weight", "lean_body_mass": "Lean mass", "body_fat_percentage": "Body fat", "stress_avg": "Stress", "dietary_fat_total": "Fat",
+         "dietary_carbohydrates": "Carbs", "distance_cycling": "Distance by bike", "dietary_energy_consumed": "Calories", "meters": "Distance", "tss": "TSS", "ctl": "CTL", "kj": "Work"}
+# Where a record sits when no app wrote it, or Marrow does not say which did.
+NOT_APPS = {"", "iphone", "ipad", "phone", "android", "marrow", "health", "applehealth", "healthconnect"}
 
 
 class MarrowError(Exception):
@@ -132,6 +148,27 @@ def source_of(rows):
     return "" if name in ("Other app", "Health", "Apple Health", "Health Connect") else name
 
 
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+
+
+def plain(name):
+    """Garmin Forerunner 265 and garmin are one app to the board."""
+    return re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+
+
+def label_of(key):
+    return NAMES.get(key) or re.sub(r"^(apple|dietary)_", "", key).replace("_", " ").capitalize()
+
+
+def group_of(key):
+    for group, words in (("Fuel", "dietary|beverage|carbs|insulin|bolus"), ("Recover", "sleep|resting|variab|hrv|respir|oxygen|spo2|recovery|stress|battery|mindful|wrist"),
+                         ("Body", "body|blood|glucose|height|waist|temperature|lean|forced|inhaler|electro"), ("More", "audio|sound|headphone|daylight|uv_|hand|tooth")):
+        if re.search(words, key):
+            return group
+    return "Move"
+
+
 def panel(title, chart=None, value=None, table=None):
     """One of the smaller charts or tables of an opened tile. None when there is nothing to draw."""
     if chart and len(chart.get("values") or chart.get("pairs") or chart.get("rows") or []) < 2 or not (chart or table):
@@ -192,7 +229,8 @@ class Board:
     def heavy(self):
         return "lb" if self.us else "kg"
 
-    def build(self):
+    def build(self, want=()):
+        """The whole board. want: tiles switched on in Edit board that are not on by themselves."""
         self.m.hello()
         quality = self.m.tool("data_quality") or {}
         self.today = quality.get("today") or date.today().isoformat()
@@ -203,16 +241,208 @@ class Board:
         tiles = []
         for make in (self.sleep, self.recovery, self.training, self.steps, self.food, self.glucose,
                      self.body, self.pressure, self.run, self.ride, self.strength, self.mind):
-            try:
-                tile = make()
-            except MarrowError:
-                raise
-            except Exception as e:        # one odd record must not take the whole board down
-                print(f"skipped {make.__name__}: {type(e).__name__}: {e}", file=sys.stderr)
-                tile = None
+            tile = self.attempt(make)
             if tile:
                 tiles.append(tile)
+        for id, about, make, on in self.others(tiles, quality.get("metrics") or []):
+            tile = self.attempt(make) if on or id in want else {}
+            if tile is not None:
+                tiles.append({**about, **tile, "id": id, **({} if on else {"off": True})})
         return {"live": True, "when": f"{self.day:%a} {nice(self.day)}, {datetime.now():%H:%M}", "tiles": tiles}
+
+    @staticmethod
+    def attempt(make):
+        try:
+            return make()
+        except MarrowError:
+            raise
+        except Exception as e:        # one odd record must not take the whole board down
+            print(f"skipped {getattr(make, '__name__', 'a tile')}: {type(e).__name__}: {e}", file=sys.stderr)
+
+    # Everything beyond the designed tiles.
+
+    def others(self, tiles, metrics):
+        """What else the server has: [(id, name and group, how to build it, on by itself), ...]
+        On by itself: one tile for each app that has none yet, and workouts whose app has no
+        name. A second tile for the same app waits in Edit board, with everything else."""
+        ids, out = {t["id"] for t in tiles}, []
+        here = {plain(t["app"]) for t in tiles if t["app"]}
+        if any(not t["app"] and t["id"] != "strength" for t in tiles):
+            here.add("otherapp")
+        new = lambda app: plain(app) not in NOT_APPS and not any(plain(app).startswith(x) or x.startswith(plain(app)) for x in here)
+        shown = lambda app: "" if plain(app) in NOT_APPS | {"otherapp"} else app
+
+        def add(id, app, metric, group, make, on):
+            on = on and (not shown(app) or new(app))
+            out.append((slug(id), {"app": shown(app), "metric": metric, "group": group}, make, on))
+            if on and plain(app) not in NOT_APPS:
+                here.add(plain(app))
+
+        # A tile per activity: swims, hikes, yoga, and runs from a second app.
+        done = {word for word, id in (("running", "run"), ("cycling", "ride"), ("strength", "strength")) if id in ids}
+        first = {(w.get("source") or "", word) for word in ("running", "cycling") if word in done for w in [self.latest(word)]}
+        for key in dict.fromkeys((w.get("source") or "", self.activity(w)) for w in self.sessions):
+            app, name = key
+            word = next((x for x in done if x in name.lower()), None)
+            if (app, word) in first:
+                continue
+            on = not word or new(app)
+            add(f"act-{name}-{app}", app, name, "Move", partial(self.activity_tile, name, app), on)
+            done.add(name.lower())
+
+        latest = [q for q in metrics if q["latest_day"] >= self.days_back(59)]
+        used = {k for t in ids for k in MAIN.get(t, [])}
+        # An app Marrow connects to directly names its own metrics: garmin_stress_avg, polar_sleep_score.
+        brands = defaultdict(list)
+        for q in latest:
+            app = (q.get("sources") or [""])[0]
+            if "_" in q["key"] and not q["key"].startswith("apple_") and plain(app).startswith(q["key"].split("_")[0]):
+                brands[app].append(q)
+        for app, qs in brands.items():
+            qs.sort(key=lambda q: -q["days_with_data"])
+            used |= {q["key"] for q in qs}
+            add(f"app-{app}", app, self.own(qs[0]), group_of(qs[0]["key"]), partial(self.brand, qs), True)
+            for q in qs[1:]:
+                add("m-" + q["key"], app, self.own(q), group_of(q["key"]), partial(self.measure, q["key"], q["unit"], self.own(q)), False)
+
+        # An app with no tile yet gets its best covered metric.
+        by_app = defaultdict(list)
+        asleep = {r.get("source") for r in self.m.samples("sleep_analysis", self.days_back(6), self.today, 2) if "Asleep" in str(r["value"])}
+        for app in asleep:
+            by_app[app].append(({"key": "sleep_analysis", "unit": "min", "days_with_data": 1e6}, False))
+        rest = sorted((q for q in latest if q["key"].split("_")[0] and not any(q in x for x in brands.values())), key=lambda q: -q["days_with_data"])
+        for q in rest:
+            for app in q.get("sources") or []:
+                by_app[app].append((q, len(q["sources"]) == 1 and q["key"] not in used))
+        for app, found in by_app.items():
+            if not new(app):
+                continue
+            q, alone = next((x for x in found if x[1] or x[0]["key"] == "sleep_analysis"), found[0])
+            name = "Sleep" if q["key"] == "sleep_analysis" else label_of(q["key"])
+            if alone:
+                used.add(q["key"])
+            add(("m-" + q["key"]) if alone else f"src-{app}-{q['key']}", app, name, group_of(q["key"]),
+                partial(self.measure, q["key"], q["unit"], name, None if alone else app), True)
+
+        for q in rest:
+            if q["key"] not in used:
+                add("m-" + q["key"], (q.get("sources") or [""])[0], label_of(q["key"]), group_of(q["key"]),
+                    partial(self.measure, q["key"], q["unit"], label_of(q["key"])), False)
+        return list({x[0]: x for x in reversed(out)}.values())[::-1]
+
+    @staticmethod
+    def own(q):
+        """garmin_stress_avg, said without the garmin."""
+        return label_of(q["key"].split("_", 1)[1])
+
+    def shows(self, key, unit):
+        """How to show a metric Marrow keeps in its own units: (convert, unit, digits)."""
+        unit = str(unit or "")
+        per = {"count/min": (1, "bpm" if "heart" in key else "per min", 0 if "heart" in key else 1), "count": (1, "", 1), "kcal": (1, "kcal", 0),
+               "ms": (1, "ms", 0), "s": (1, "s", 1), "min": (1, "min", 0), "mg": (1, "mg", 0), "g": (1, "g", 0), "W": (1, "W", 0)}
+        if unit == "m" and re.search("distance|meters", key):
+            return (lambda x: x / (MI if self.us else 1000)), self.far, 1
+        if unit == "m":
+            return (lambda x: x * (39.3701 if self.us else 100)), "in" if self.us else "cm", 1
+        if unit == "kg":
+            return self.weight, self.heavy, 1
+        if unit.lower() == "ml":
+            return (lambda x: x / (OZ if self.us else 1000)), "oz" if self.us else "L", 0 if self.us else 1
+        if unit in ("degC", "°C", "C"):
+            return (lambda x: x * 1.8 + 32 if self.us else x), "°F" if self.us else "°C", 1
+        if unit == "m/s":
+            return (lambda x: x * (2.23694 if self.us else 3.6)), "mph" if self.us else "km/h", 1
+        times, name, digits = per.get(unit, (1, {"dBASPL": "dB"}.get(unit, "" if "·" in unit or "*" in unit else unit), 1))
+        return (lambda x: x * times), name, digits
+
+    def by_source(self, key, app):
+        """One app's own days, for a metric several apps write."""
+        rows, asleep = self.m.samples(key, self.days_back(29), self.today), key == "sleep_analysis"
+        cut, by = rows[0]["start"][:10] if len(rows) >= 6000 else "", defaultdict(list)
+        for r in rows:
+            if (r.get("source") or "") == app and r["start"][:10] > cut and (not asleep or "Asleep" in str(r["value"])):
+                by[r["end" if asleep else "start"][:10]].append((when(r["end"]) - when(r["start"])).total_seconds() / 60 if asleep else r["value"])
+        return {d: sum(v) if asleep or TOTALS.search(key) else mean(v) for d, v in sorted(by.items()) if d <= self.today}
+
+    def measure(self, key, unit, name, app=None):
+        """A tile for any metric at all."""
+        turn, unit, digits = self.shows(key, unit)
+        got = self.by_source(key, app) if app is not None else self.m.daily(key, 90, self.today)
+        days = {d: round(turn(v), digits) if digits else round(turn(v)) for d, v in got.items()}
+        if not days:
+            return None
+        asleep, total = key == "sleep_analysis", bool(TOTALS.search(key)) or key == "sleep_analysis"
+        say = hours if asleep else lambda x: f"{x:,.{digits}f}".removesuffix(".0") + ("%" if unit == "%" else f" {unit}" if unit else "")
+        at, v, kind = datetime.fromisoformat(list(days)[-1]), list(days.values()), "bars" if total else "line"
+        draw = {"format": "hm"} if asleep else {"unit": unit}
+        month, week, ago = [x for d, x in days.items() if d >= self.days_back(29)], self.weeks(days, 12), self.ago(at)
+        new, old = ([x for d, x in days.items() if self.days_back(p) <= d <= self.days_back(q)] for p, q in ((6, 0), (13, 7)))
+        shift = round(100 * (mean(new) / mean(old) - 1)) if new and old and mean(old) else None
+        stats = ([[say(mean(new)), "7 day average"]] if new else []) + ([[say(mean(month)), "30 day average"]] if month else [])
+        stats += [[say(max(v)), "Highest"], [say(min(v)), "Lowest"]]
+        if shift is not None:
+            stats.append([f"{shift:+}%" if shift else "Same", "Against the week before"])
+        stats.append([f"{len(month)} of 30", "Days with data"])
+        named = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+        usual = [[x for d, x in days.items() if d < self.today and date.fromisoformat(d).weekday() == i] for i in range(7)]
+        rows = [r for r in self.m.samples(key, list(days)[-1], list(days)[-1], 1) if isinstance(r["value"], (int, float)) and app in (None, r.get("source") or "")]
+        months = defaultdict(list)
+        for d, x in days.items():
+            months[d[:7]].append(x)
+        trim = lambda x: round(x, 1)
+        more = some([
+            panel(f"Weekly average, {len(week)} weeks", dated("line", week, trim, **draw), say(list(week.values())[-1])) if week else None,
+            panel("Your usual weekday", {"type": "bars", "plain": True, **draw, "values": [trim(mean(x)) if x else 0 for x in usual], "names": [x + "s" for x in named],
+                                         "labels": [[i, x[:3]] for i, x in enumerate(named)]}) if len(days) > 13 else None,
+            panel("Latest readings", table={"head": ["", "Reading"], "rows": [[f"{nice(when(r['start']))}, {when(r['start']):%H:%M}", say(turn(r["value"]))] for r in rows[:-5:-1]]}) if rows else None,
+            panel("By month", table={"head": ["", "Average", "Highest"], "rows": [[f"{date.fromisoformat(m + '-01'):%B}", say(mean(x)), say(max(x))] for m, x in sorted(months.items(), reverse=True)[:4]]}),
+            ])
+        big = hours(v[-1]) if asleep else say(v[-1]).removesuffix("%" if unit == "%" else f" {unit}") + ("%" if unit == "%" else "")
+        unit = "" if asleep or unit == "%" else unit
+        n = len(days) if not total else min(len(days), 30)
+        return {"big": big, "unit": unit, "note": f"{unit} {ago}".strip(), "detail": ago + (" so far" if ago == "today" and total and not asleep else ""),
+                "title": f"{name}, {plural(n)}", "stats": stats, "more": more,
+                "chart": dated(kind, last(days, 14), **draw), "hero": dated(kind, last(days, n), want=5, **draw)}
+
+    def brand(self, qs):
+        """One app's own metrics together: the best covered one large, the others around it."""
+        tile, name = self.measure(qs[0]["key"], qs[0]["unit"], self.own(qs[0])), lambda q: self.own(q)
+        if not tile or len(qs) < 2:
+            return tile
+        panels, stats = [], []
+        for q in qs[1:9]:
+            turn, unit, digits = self.shows(q["key"], q["unit"])
+            days = {d: round(turn(v), digits) for d, v in self.m.daily(q["key"], 30, self.today).items()}
+            if not days:
+                continue
+            v = f"{list(days.values())[-1]:,.{digits}f}".removesuffix(".0") + ("%" if unit == "%" else f" {unit}" if unit else "")
+            stats.append([v, name(q)])
+            panels.append(panel(f"{name(q)}, {plural(len(days))}", dated("bars" if TOTALS.search(q["key"]) else "line", days, unit=unit), v))
+        return {**tile, "stats": (stats[:6] + tile["stats"])[:8], "more": some(panels + tile["more"])}
+
+    def activity_tile(self, name, app):
+        """A tile for any kind of workout."""
+        mine = [w for w in self.sessions if self.activity(w) == name and (w.get("source") or "") == app]
+        length = lambda w: (when(w["end"]) - when(w["start"])).total_seconds() / 60
+        w, back = mine[0], mine[:8][::-1]
+        a, b = when(w["start"]), when(w["end"])
+        beats, kcal = self.inside("heart_rate", a, b), self.amount_inside("active_energy", a, b)
+        hr = lambda x: [r["value"] for r in self.inside("heart_rate", when(x["start"]), when(x["end"]))]
+        month = [length(x) for x in mine if when(x["start"]).date().isoformat() >= self.days_back(29)]
+        stats = ([[f"{mean(r['value'] for r in beats):.0f} bpm", "Average HR"], [f"{max(r['value'] for r in beats):.0f} bpm", "Peak HR"]] if beats else [])
+        stats += ([[f"{kcal:,.0f}", "Active kcal"]] if kcal else []) + [[str(len(month)), "Times in 30 days"], [hours(sum(month)) if sum(month) >= 60 else f"{sum(month):.0f} min", "In 30 days"],
+                  [f"{max(map(length, mine)):.0f} min", "Longest"], [f"{mean(map(length, mine)):.0f} min", "Usual length"]]
+        week = {self.days_back(7 * i): round(sum(length(x) for x in mine if self.days_back(7 * i + 6) <= when(x["start"]).date().isoformat() <= self.days_back(7 * i))) for i in range(7, -1, -1)}
+        chart = {"type": "bars", "unit": "min", "values": [round(length(x)) for x in back], "names": [nice(when(x["start"])) for x in back],
+                 "labels": [[i, nice(when(x["start"]))] for i, x in enumerate(back)]}
+        return {"big": f"{length(w):.0f}", "unit": "min", "note": f"min {self.ago(a)}", "detail": self.ago(a), "updated": f"{nice(a)}, {a:%H:%M}",
+                "title": "Heart rate during the workout" if len(beats) >= 5 else "Your last sessions, minutes", "stats": stats, "chart": chart,
+                **({"hero": self.trace(beats, a, b, "bpm")} if len(beats) >= 5 else {}),
+                "more": some([
+                    panel(f"Minutes, last {plural(len(back), 'session')}", chart) if len(beats) >= 5 else None,
+                    panel("Minutes a week, 8 weeks", {**dated("bars", week, unit="min"), "plain": True, "names": [f"Week to {nice(date.fromisoformat(d))}" for d in week]}),
+                    panel("Recent sessions", table={"head": ["", "Started", "Length", "Avg HR"], "rows": [
+                        [nice(when(x["start"])), f"{when(x['start']):%H:%M}", f"{length(x):.0f} min", f"{mean(hr(x)):.0f}" if hr(x) else ""] for x in mine[:4]]})])}
 
     def ago(self, start):
         gap = (self.day - start.date()).days
@@ -400,7 +630,7 @@ class Board:
     @staticmethod
     def activity(w):
         name = str(w.get("activity") or "Workout").replace("HKWorkoutActivityType", "")
-        return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).replace("_", " ").strip().capitalize() or "Workout"
+        return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).replace("_", " ").strip().capitalize().replace("High intensity interval training", "HIIT").replace("Traditional strength", "Strength") or "Workout"
 
     def steps(self):
         history = self.m.daily("step_count", 56, self.today)
@@ -840,7 +1070,7 @@ class Server(ThreadingHTTPServer):
 
 
 class Page(SimpleHTTPRequestHandler):
-    board, lock, kept = None, threading.Lock(), (0, None)
+    board, lock, kept = None, threading.Lock(), (0, (), None)
 
     def local(self):
         """Only this computer's own names, so another site can't point its address here."""
@@ -863,13 +1093,13 @@ class Page(SimpleHTTPRequestHandler):
     def answer(self):
         if not self.board:
             return self.send_error(404, "Demo mode")
-        code = 200
+        code, want = 200, tuple(sorted(set(re.findall(r"[a-z0-9-]+", (self.path.partition("?more=")[2])[:8000]))))
         with self.lock:
-            at, body = Page.kept
-            if body is None or time.time() - at > KEEP_S:
+            at, had, body = Page.kept
+            if body is None or had != want or time.time() - at > KEEP_S:
                 try:
-                    body = json.dumps(self.board.build()).encode()
-                    Page.kept = (time.time(), body)
+                    body = json.dumps(self.board.build(want)).encode()
+                    Page.kept = (time.time(), want, body)
                 except MarrowError as e:
                     code, body = 502, json.dumps({"error": str(e)}).encode()
         self.send_response(code)

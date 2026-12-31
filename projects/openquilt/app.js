@@ -1,4 +1,6 @@
 // The board: a grid of tiles, and one tile opened as a hero beside the rest.
+// It draws however many tiles it is given. These have a color, group and icon of
+// their own. A tile not listed here takes the next color from COLORS.
 const LOOK = {
   sleep:    { color: "#3d3fa8", group: "Recover", icon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>' },
   recovery: { color: "#7b4fd3", group: "Recover", icon: '<path d="M2 12h5l3-8 4 16 3-8h5"/>' },
@@ -20,7 +22,9 @@ const LOGOS = `
   lyfta muse myfitnesspal naturalcycles nightscout nikerunclub ohealth omron oura peloton polar renpho ridewithgps
   ringconn runalyze sleep2 sleepcycle strava strengthlog strong suunto tanita tonal tredict ultrahuman wahoo whoop
   withings xiaomi yazio zepplife`.trim().split(/\s+/).sort((a, b) => b.length - a.length);
-const GROUPS = ["Recover", "Body", "Move", "Fuel"];
+const GROUPS = ["Recover", "Body", "Move", "Fuel", "More"];
+const COLORS = ["#2c5aa0", "#8a4b2a", "#0b6e5f", "#8f3a86", "#5b6b12", "#a13d3d", "#4b4fb5", "#3f6f8c", "#7a5c1e", "#6a3fa0", "#2f7336", "#96405c"];
+const DOT = '<circle cx="12" cy="12" r="9"/><path d="M7 14l3.5-4 3 2.5L17 9"/>';
 const $ = s => document.querySelector(s), esc = Charts.esc;
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const mayOpen = () => location.hash.slice(1);
@@ -33,10 +37,16 @@ const keep = () => { try { localStorage.setItem(store(), JSON.stringify(saved));
 // The tiles in the user's order, under the user's names.
 function ordered() {
   const rank = id => { const i = (saved.order || []).indexOf(id); return i < 0 ? 99 : i; };
-  return board.tiles.filter(t => LOOK[t.id]).map((t, i) => ({ ...t, ...LOOK[t.id], app: (saved.names || {})[t.id] || t.app, i }))
+  let next = 0;
+  return board.tiles.map((t, i) => {
+    const look = LOOK[t.id] || { color: COLORS[next++ % COLORS.length], icon: DOT };
+    return { group: "More", ...t, ...look, color: (saved.colors || {})[t.id] || look.color, app: (saved.names || {})[t.id] || t.app, i };
+  })
     .sort((a, b) => rank(a.id) - rank(b.id) || a.i - b.i);
 }
-const shown = () => ordered().filter(t => !(saved.hidden || []).includes(t.id));
+// A tile marked off is one more thing the server has. It stays in Edit board until it is switched on.
+const isOn = t => t.off ? (saved.shown || []).includes(t.id) : !(saved.hidden || []).includes(t.id);
+const shown = () => ordered().filter(t => isOn(t) && t.big);
 
 const chart = t => `<span class="chart" data-id="${t.id}"></span>`;
 const stats = (t, max) => `<div class="stats">${t.stats.slice(0, max).map(([v, l]) => `<div><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join("")}</div>`;
@@ -80,25 +90,33 @@ function heroTile(t) {
 
 function render() {
   $("#tip").hidden = true;
-  const tiles = shown(), main = $("#board"), now = tiles.find(t => t.id === open);
+  const at = $(".rail")?.scrollTop || 0, tiles = shown(), main = $("#board"), now = tiles.find(t => t.id === open);
+  const apps = new Set(tiles.map(t => t.app || t.metric)).size;
   if (!now) open = "";
   $("#when").textContent = board.when;
   $("#demo").hidden = !!board.live;
-  $("#feed").textContent = reconnect || (board.live ? `${tiles.length} sources, live from Marrow` : `${tiles.length} apps, one feed`);
+  $("#feed").textContent = reconnect || (board.live ? `${tiles.length} ${tiles.length === 1 ? "tile" : "tiles"}, live from Marrow` : `${apps} ${apps === 1 ? "app" : "apps"}, one feed`);
   document.title = now ? `${titles(now)[0]} | OpenQuilt` : "OpenQuilt";
   if (!tiles.length) {
     main.className = "";
     main.innerHTML = `<p class="empty">${esc(board.tiles.length ? "Every tile is hidden. Turn some back on in Edit board." : board.message || "Nothing here yet. Open Marrow on your phone so it can sync.")}</p>`;
   } else if (!now) {
     main.className = "grid";
+    const across = tiles.length < 5 ? tiles.length : tiles.length < 7 ? 3 : 4;
+    main.style.setProperty("--across", across);
+    main.style.setProperty("--across-less", Math.min(across, 3));
     main.innerHTML = tiles.map(gridTile).join("");
   } else {
     const groups = GROUPS.map(g => [g, tiles.filter(t => t.group === g).length]).filter(g => g[1]);
     if (filter !== "All" && !groups.some(g => g[0] === filter)) filter = "All";
+    const beside = tiles.filter(t => filter === "All" || t.group === filter), size = beside.length;
     main.className = "focus";
     main.innerHTML = heroTile(now) + `<div class="side"><div class="filters">${[["All", tiles.length], ...groups]
       .map(([g, c]) => `<button type="button" data-filter="${g}" aria-pressed="${g === filter}">${g} ${c}</button>`).join("")}</div>
-      <div class="rail${filter === "All" ? "" : " some"}">${tiles.filter(t => filter === "All" || t.group === filter).map(railTile).join("")}</div></div>`;
+      <div class="rail${size > 12 ? " long" : size > 8 ? "" : " some"}">${beside.map(railTile).join("")}</div></div>`;
+    const rail = $(".rail"), here = rail.querySelector('[aria-current]');
+    rail.scrollTop = at;
+    if (here && (here.offsetTop < rail.scrollTop || here.offsetTop + here.offsetHeight > rail.scrollTop + rail.clientHeight)) rail.scrollTop = here.offsetTop - 8;
   }
   draw();
 }
@@ -113,14 +131,25 @@ function draw() {
   });
 }
 
+// A tile scrolled out of the column beside the hero stays put. It would fly over the filters.
+function settle() {
+  const box = $(".rail.long")?.getBoundingClientRect();
+  if (box) document.querySelectorAll(".rail .tile").forEach(t => {
+    const r = t.getBoundingClientRect();
+    if (r.top < box.top || r.bottom > box.bottom) t.style.viewTransitionName = "none";
+  });
+}
+
 // Redraw inside a view transition, so the picked tile grows into the hero.
 function show(change) {
   const focused = document.activeElement?.dataset?.open;
   const go = () => {
     change();
     render();
+    settle();
     if (focused) document.querySelector(`[data-open="${focused}"]`)?.focus({ preventScroll: true });
   };
+  settle();
   if (document.startViewTransition && !still.matches) document.startViewTransition(go); else go();
 }
 const front = document.head.appendChild(document.createElement("style"));
@@ -129,7 +158,8 @@ function select(id) {
   try { history.pushState(null, "", id ? `#${id}` : location.pathname + location.search); } catch { /* framed pages may refuse */ }
   // The tile being opened or closed travels above the others.
   front.textContent = `::view-transition-group(t-${id || open}) { z-index: 2; }`;
-  show(() => { open = id; });
+  const top = !open;            // opened from the grid, which may be scrolled far down
+  show(() => { open = id; if (top) scrollTo(0, 0); });
   if (id && innerWidth <= 1120) scrollTo({ top: 0, behavior: still.matches ? "auto" : "smooth" });
 }
 
@@ -167,44 +197,74 @@ $("#board").addEventListener("pointerleave", () => { tip.hidden = true; });
 let sizing;
 addEventListener("resize", () => { cancelAnimationFrame(sizing); sizing = requestAnimationFrame(draw); });
 
-// Edit board: pick tiles, name them, move them. Kept in this browser only.
+// White text has to stay readable, so a light color is darkened.
+function deep(hex) {
+  let c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const light = () => c.map(x => x / 255).map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4).reduce((s, x, i) => s + x * [.2126, .7152, .0722][i], 0);
+  while (light() > .183) c = c.map(x => Math.floor(x * .95));
+  return "#" + c.map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+// Edit board: pick tiles, name them, color them, move them. Kept in this browser only.
 function editor() {
-  const tiles = ordered();
-  $("#editor-list").innerHTML = tiles.map((t, i) => `<li data-id="${t.id}" style="--c:${t.color}">
-    <input type="checkbox" aria-label="Show ${esc(t.metric)}" ${(saved.hidden || []).includes(t.id) ? "" : "checked"}><i></i>
+  const all = ordered(), tiles = all.filter(isOn), rest = all.filter(t => !isOn(t));
+  const row = (t, i) => `<li data-id="${t.id}">
+    <input type="checkbox" aria-label="Show ${esc(t.metric)}" ${isOn(t) ? "checked" : ""}>
+    <input type="color" aria-label="Color for ${esc(t.metric)}" value="${t.color}">
+    <span class="app" style="--c:${t.color}">${logo(t)}</span>
     <input type="text" aria-label="Name for ${esc(t.metric)}" value="${esc(t.app)}" placeholder="App name" maxlength="24"><small>${esc(t.short || t.metric)}</small>
-    <button type="button" data-move="-1" aria-label="Move ${esc(t.metric)} up" ${i ? "" : "disabled"}>↑</button>
-    <button type="button" data-move="1" aria-label="Move ${esc(t.metric)} down" ${i < tiles.length - 1 ? "" : "disabled"}>↓</button></li>`).join("");
+    ${i < 0 ? "" : `<button type="button" data-move="-1" aria-label="Move ${esc(t.metric)} up" ${i ? "" : "disabled"}>↑</button>
+    <button type="button" data-move="1" aria-label="Move ${esc(t.metric)} down" ${i < tiles.length - 1 ? "" : "disabled"}>↓</button>`}</li>`;
+  $("#editor-list").innerHTML = tiles.map(row).join("") + (rest.length ? `<li class="rest">Connected, not on your board</li>` + rest.map(t => row(t, -1)).join("") : "");
 }
 $("#edit").addEventListener("click", () => { editor(); $("#editor").showModal(); });
 $("#editor-list").addEventListener("input", e => {
-  const id = e.target.closest("li").dataset.id;
-  if (e.target.type === "checkbox") saved.hidden = [...(saved.hidden || []).filter(x => x !== id), ...(e.target.checked ? [] : [id])];
-  else saved.names = { ...saved.names, [id]: e.target.value.trim() };
+  const id = e.target.closest("li").dataset.id, t = board.tiles.find(t => t.id === id), at = e.target.type;
+  if (at === "text") saved.names = { ...saved.names, [id]: e.target.value.trim() };
+  if (at === "color") saved.colors = { ...saved.colors, [id]: deep(e.target.value) };
+  if (at === "checkbox") {
+    const list = t.off ? "shown" : "hidden", without = (saved[list] || []).filter(x => x !== id);
+    saved[list] = e.target.checked === !!t.off ? [...without, id] : without;
+    const top = $("#editor").scrollTop;
+    editor();
+    $("#editor").scrollTop = top;
+    document.querySelector(`#editor-list [data-id="${id}"] [type=checkbox]`)?.focus({ preventScroll: true });
+    if (e.target.checked && !t.big) refresh();       // its data has not been asked for yet
+  }
+  if (at !== "checkbox") {
+    const now = ordered().find(t => t.id === id), app = e.target.closest("li").querySelector(".app");
+    app.innerHTML = logo(now);
+    app.style.setProperty("--c", now.color);
+  }
   keep(); render();
 });
 $("#editor-list").addEventListener("click", e => {
   const by = Number(e.target.dataset.move);
   if (!by) return;
-  const id = e.target.closest("li").dataset.id, order = ordered().map(t => t.id), i = order.indexOf(id);
-  [order[i], order[i + by]] = [order[i + by], order[i]];
+  // Swap with the next tile that is on the board, past any that are off.
+  const id = e.target.closest("li").dataset.id, order = ordered().map(t => t.id), seen = ordered().filter(isOn).map(t => t.id);
+  const i = order.indexOf(id), j = order.indexOf(seen[seen.indexOf(id) + by]);
+  [order[i], order[j]] = [order[j], order[i]];
   saved.order = order;
   keep(); editor(); render();
-  document.querySelector(`[data-id="${id}"] [data-move="${by}"]:not(:disabled)`)?.focus();
+  document.querySelector(`#editor-list [data-id="${id}"] [data-move="${by}"]:not(:disabled)`)?.focus();
 });
 $("#reset").addEventListener("click", () => { saved = {}; keep(); editor(); render(); });
 
 // Opened as a file: the demo. Served by serve.py: whatever it answers.
 async function refresh() {
   try {
-    const r = await fetch("api/board", { cache: "no-store" });
+    const r = await fetch("api/board" + (saved.shown?.length ? "?more=" + saved.shown.join() : ""), { cache: "no-store" });
     // No serve.py behind this page: it is the demo.
     if (r.status === 404 || !(r.headers.get("content-type") || "").includes("json")) return;
     const data = await r.json();
     if (!r.ok) throw new Error(data.error);
     const first = !board.live;
     board = data; reconnect = "";
-    if (first) load();
+    if (first) {
+      load();
+      if (saved.shown?.length) return refresh();
+    }
   } catch (e) {
     if (e instanceof TypeError && !board.live) return;
     if (!board.live) board = { live: true, when: "", tiles: [], message: e.message };

@@ -86,7 +86,7 @@
       "id": "openquilt",
       "title": "OpenQuilt",
       "summary": "All your health apps as colorful tiles on one page. Pick one and it opens into full detail, with the rest beside it.",
-      "description": "Twelve tiles for sleep, heart rate, steps, food, glucose, weight, blood pressure, runs, rides, lifting and meditation. Click one and it grows into a full view with charts, history and tables. A small Python script reads a self-hosted Marrow MCP server and fills the board, and nothing leaves your computer. Plain JavaScript with no libraries, and a demo with made-up data that opens as a file.",
+      "description": "A tile for every app you have connected: sleep, heart rate, steps, food, glucose, weight, runs, rides, lifting and more. The board builds itself from what your server holds, and you can add, hide, recolor and reorder tiles. Click one and it grows into a full view with charts, history and tables. A small Python script reads a self-hosted Marrow MCP server and fills the board, and nothing leaves your computer. Plain JavaScript with no libraries, and a demo with made-up data that opens as a file.",
       "author": {
         "name": "Marrow Health",
         "url": "https://marrowhealthapp.com"
